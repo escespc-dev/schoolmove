@@ -932,28 +932,6 @@
             </div>
           </div>
 
-          <!-- Shared: Tracker -->
-          <div class="section">
-            <div class="section-label">
-              <span>인식 방식</span>
-              <span id="aiLoadHint" style="font-size:11px; color:#94a3b8;">AI 모델 준비 전</span>
-            </div>
-            <div class="option-grid" id="trackerOptions">
-              <button type="button" class="opt-btn active" data-tracker="ai">
-                <span class="opt-title">AI 신체 인식</span>
-                <span class="opt-desc" id="trackerDescAi">손·발 정확 추적</span>
-              </button>
-              <button type="button" class="opt-btn" data-tracker="motion">
-                <span class="opt-title">모션 감지</span>
-                <span class="opt-desc">가볍고 오프라인 가능</span>
-              </button>
-              <button type="button" class="opt-btn" data-tracker="pointer">
-                <span class="opt-title">터치 연습</span>
-                <span class="opt-desc">카메라 없이 테스트</span>
-              </button>
-            </div>
-          </div>
-
           <!-- Per-Game + Common Toggle Chips -->
           <div class="section">
             <div class="section-label"><span>세부 옵션</span></div>
@@ -1045,7 +1023,6 @@
         dodgeStars: true,        // bonus stars in dodge mode
         duration: 60,            // seconds (classic / bomb / dodge)
         difficulty: "normal",    // easy | normal | hard
-        tracker: "ai",           // ai | motion | pointer
         bodyMode: "hands",       // hands | full (hands + feet, target mode)
         showSkeleton: true,
         sound: true,
@@ -1090,17 +1067,7 @@
 
       const statusDot = document.getElementById("statusDot");
       const statusText = document.getElementById("statusText");
-      const aiLoadHint = document.getElementById("aiLoadHint");
 
-      // Offscreen motion canvas (low-res for ultra-fast frame diff)
-      const motionW = 160;
-      const motionH = 120;
-      const motionCanvas = document.createElement("canvas");
-      motionCanvas.width = motionW;
-      motionCanvas.height = motionH;
-      const motionCtx = motionCanvas.getContext("2d", { willReadFrequently: true });
-      let prevMotionFrame = null;
-      let motionGrid = new Float32Array(motionW * motionH);
 
       // Runtime state
       let stream = null;
@@ -1113,7 +1080,6 @@
       // Latest tracked body points in canvas coordinates
       let trackedPoints = []; // { x, y, label, color }
       let rawPoseLandmarks = null;
-      let pointerPos = null;  // for pointer/touch test mode
 
       // Video-to-canvas cover transform
       const viewMap = {
@@ -1265,14 +1231,9 @@
       // ============================================================
       async function startCamera() {
         clearError();
-        if (config.tracker === "pointer") {
-          stopCamera();
-          setStatus("터치/마우스 연습 모드", "ready");
-          return true;
-        }
 
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showError("이 브라우저에서는 카메라 API를 사용할 수 없습니다. HTTPS 주소로 접속하거나 '터치 연습' 모드를 이용해 주세요.");
+          showError("이 브라우저에서는 카메라 API를 사용할 수 없습니다. HTTPS 주소로 접속해 주세요.");
           setStatus("카메라 미지원", "warn");
           return false;
         }
@@ -1292,17 +1253,16 @@
           video.srcObject = stream;
           await video.play();
           cameraReady = true;
-          prevMotionFrame = null;
-          setStatus(config.tracker === "ai" ? "카메라 연결됨 (AI 준비 중)" : "카메라 연결됨 (모션 감지)", "ready");
+          setStatus("카메라 연결됨 (AI 준비 중)", "ready");
           return true;
         } catch (err) {
           console.error(err);
           cameraReady = false;
-          let detail = "카메라 권한이 거부되었거나 다른 앱이 사용 중입니다.";
+          let detail = "카메라 권한이 거부되었거나 다른 앱이 사용 중입니다. 브라우저 설정에서 카메라 권한을 허용해 주세요.";
           if (location.protocol === "file:") {
             detail = "로컬 파일(file://)에서는 브라우저 보안 정책상 카메라가 차단될 수 있습니다. GitHub Pages, Netlify 등에 올리거나 로컬 서버(localhost)로 열어 주세요.";
           }
-          showError(detail + " (지금 바로 테스트하려면 '터치 연습' 모드를 선택하세요.)");
+          showError(detail);
           setStatus("카메라 오류", "warn");
           return false;
         }
@@ -1321,7 +1281,6 @@
         if (poseLandmarker) return true;
         if (aiLoading) return false;
         aiLoading = true;
-        aiLoadHint.textContent = "AI 모델 로딩 중...";
         setStatus("AI 신체 인식 모델 불러오는 중...", "loading");
 
         const timeoutPromise = new Promise((_, reject) =>
@@ -1368,15 +1327,14 @@
           poseLandmarker = await Promise.race([loadTask, timeoutPromise]);
           aiLoading = false;
           aiFailed = false;
-          aiLoadHint.textContent = "AI 모델 준비 완료";
           setStatus("AI 신체 인식 준비 완료", "ready");
           return true;
         } catch (err) {
-          console.warn("MediaPipe AI load failed, switching to motion mode:", err);
+          console.warn("MediaPipe AI load failed:", err);
           aiLoading = false;
           aiFailed = true;
-          aiLoadHint.textContent = "AI 로드 실패 → 모션 감지로 자동 전환";
-          setStatus("모션 감지 모드(자동 전환)", "warn");
+          showError("AI 신체 인식 모델을 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.");
+          setStatus("AI 모델 로드 실패", "warn");
           return false;
         }
       }
@@ -1425,90 +1383,6 @@
       }
 
       // ============================================================
-      // 6. Motion Detection Fallback (Pure Canvas, 0 dependencies)
-      // ============================================================
-      function updateMotionBuffer(cw, ch) {
-        if (!cameraReady || video.readyState < 2) return;
-
-        // Draw mirrored/cropped screen view directly into low-res motion canvas
-        motionCtx.save();
-        motionCtx.clearRect(0, 0, motionW, motionH);
-        const sxRatio = motionW / cw;
-        const syRatio = motionH / ch;
-
-        if (config.mirror) {
-          motionCtx.translate(motionW, 0);
-          motionCtx.scale(-1, 1);
-        }
-
-        const drawX = viewMap.offsetX * sxRatio;
-        const drawY = viewMap.offsetY * syRatio;
-        const drawW = viewMap.videoW * viewMap.scale * sxRatio;
-        const drawH = viewMap.videoH * viewMap.scale * syRatio;
-        motionCtx.drawImage(video, drawX, drawY, drawW, drawH);
-        motionCtx.restore();
-
-        const curr = motionCtx.getImageData(0, 0, motionW, motionH).data;
-        if (!prevMotionFrame) {
-          prevMotionFrame = new Uint8ClampedArray(curr);
-          return;
-        }
-
-        for (let i = 0, p = 0; i < curr.length; i += 4, p++) {
-          const diff =
-            Math.abs(curr[i] - prevMotionFrame[i]) +
-            Math.abs(curr[i + 1] - prevMotionFrame[i + 1]) +
-            Math.abs(curr[i + 2] - prevMotionFrame[i + 2]);
-          // Smooth temporal decay + current diff
-          motionGrid[p] = diff > 68 ? 1 : motionGrid[p] * 0.55;
-        }
-        prevMotionFrame.set(curr);
-      }
-
-      function getMotionEnergyInCircle(cx, cy, r, cw, ch) {
-        const mx = (cx / cw) * motionW;
-        const my = (cy / ch) * motionH;
-        const mrX = (r / cw) * motionW;
-        const mrY = (r / ch) * motionH;
-
-        const x0 = Math.max(0, Math.floor(mx - mrX));
-        const x1 = Math.min(motionW - 1, Math.ceil(mx + mrX));
-        const y0 = Math.max(0, Math.floor(my - mrY));
-        const y1 = Math.min(motionH - 1, Math.ceil(my + mrY));
-
-        let sum = 0;
-        let count = 0;
-        for (let y = y0; y <= y1; y++) {
-          const dy = (y - my) / Math.max(1, mrY);
-          for (let x = x0; x <= x1; x++) {
-            const dx = (x - mx) / Math.max(1, mrX);
-            if (dx * dx + dy * dy <= 1) {
-              sum += motionGrid[y * motionW + x];
-              count++;
-            }
-          }
-        }
-        return count > 0 ? sum / count : 0;
-      }
-
-      function getMotionEnergyInRect(rx, ry, rw, rh, cw, ch) {
-        const x0 = Math.max(0, Math.floor((rx / cw) * motionW));
-        const x1 = Math.min(motionW - 1, Math.ceil(((rx + rw) / cw) * motionW));
-        const y0 = Math.max(0, Math.floor((ry / ch) * motionH));
-        const y1 = Math.min(motionH - 1, Math.ceil(((ry + rh) / ch) * motionH));
-
-        let sum = 0;
-        let count = 0;
-        for (let y = y0; y <= y1; y++) {
-          for (let x = x0; x <= x1; x++) {
-            sum += motionGrid[y * motionW + x];
-            count++;
-          }
-        }
-        return count > 0 ? sum / count : 0;
-      }
-
-      // ============================================================
       // 7. Game Logic (Spawning, Collision, Scoring, Effects)
       // ============================================================
       function spawnTarget(cw, ch) {
@@ -1519,7 +1393,7 @@
         // Safe zone avoiding top HUD and screen edges
         const padX = Math.max(radius + 20, cw * 0.09);
         const topPad = Math.max(radius + 88, ch * 0.16);
-        const botPad = config.bodyMode === "full" && config.tracker === "ai"
+        const botPad = config.bodyMode === "full"
           ? Math.max(radius + 24, ch * 0.08)
           : Math.max(radius + 48, ch * 0.16);
 
@@ -1583,8 +1457,7 @@
           maxTtl: ttl,
           age: 0,
           spawnTs: performance.now(),
-          palette,
-          motionAccum: 0
+          palette
         });
       }
 
@@ -1962,13 +1835,10 @@
 
                 // Collision check
                 let hitNow = false;
-                if ((config.tracker === "ai" || config.tracker === "pointer") && dodgeBody) {
+                if (dodgeBody) {
                   if (circleRectHit(dodgeBody.x, dodgeBody.y, dodgeBody.r * 0.85, obs.x, obs.y, obs.w, obs.h)) {
                     hitNow = true;
                   }
-                } else if (config.tracker === "motion") {
-                  const energy = getMotionEnergyInRect(obs.x, Math.max(0, obs.y), obs.w, obs.h, cw, ch);
-                  if (energy > 0.20) hitNow = true;
                 }
 
                 if (hitNow && !obs.hit) {
@@ -2043,13 +1913,10 @@
             } else if (obs.phase === "active") {
               if (!obs.hit) {
                 let hitNow = false;
-                if ((config.tracker === "ai" || config.tracker === "pointer") && dodgeBody) {
+                if (dodgeBody) {
                   if (circleRectHit(dodgeBody.x, dodgeBody.y, dodgeBody.r * 0.85, obs.x, obs.y, obs.w, obs.h)) {
                     hitNow = true;
                   }
-                } else if (config.tracker === "motion") {
-                  const energy = getMotionEnergyInRect(obs.x, obs.y, obs.w, obs.h, cw, ch);
-                  if (energy > 0.22) hitNow = true;
                 }
                 if (hitNow) {
                   obs.hit = true;
@@ -2188,11 +2055,6 @@
                 }
               }
             }
-            if (!collected && config.tracker === "motion") {
-              if (getMotionEnergyInCircle(s.x, s.y, s.r, cw, ch) > 0.18) {
-                collected = true;
-              }
-            }
             if (collected) {
               score += 20;
               sfxStar();
@@ -2309,13 +2171,11 @@
             return;
           }
 
-          if (config.tracker === "ai" && !poseLandmarker) {
+          if (!poseLandmarker) {
             btnStart.textContent = "AI 인식 모델 불러오는 중...";
             const aiOk = await loadPoseAI();
             if (!aiOk) {
-              // Automatically fall back to motion mode seamlessly
-              config.tracker = "motion";
-              syncOptionButtons();
+              return;
             }
           }
 
@@ -2334,20 +2194,11 @@
         gameState = "countdown";
         countdownOverlay.classList.remove("hidden");
 
-        const hintMap = config.mode === "dodge"
-          ? {
-              ai: "카메라에서 2m 떨어져 상체가 잘 보이게 서세요! 숙이거나 좌우로 장애물을 피하세요!",
-              motion: "빨간 위험 구역을 피해 안전 구역으로 몸을 빠르게 옮겨 보세요!",
-              pointer: "마우스나 손가락으로 파란 원을 움직여 빨간 장애물을 피해 보세요!"
-            }
-          : {
-              ai: config.bodyMode === "full"
-                ? "카메라에서 2m 떨어져 전신이 보이게 서세요"
-                : "카메라에서 한 걸음 떨어져 양손이 보이게 서세요",
-              motion: "화면에 뜨는 타깃 위에서 손을 빠르게 흔들어 터치하세요",
-              pointer: "화면에 뜨는 타깃을 마우스나 손가락으로 터치하세요"
-            };
-        countdownHint.textContent = hintMap[config.tracker];
+        countdownHint.textContent = config.mode === "dodge"
+          ? "카메라에서 2m 떨어져 상체가 잘 보이게 서세요! 숙이거나 좌우로 장애물을 피하세요!"
+          : (config.bodyMode === "full"
+              ? "카메라에서 2m 떨어져 전신이 보이게 서세요"
+              : "카메라에서 한 걸음 떨어져 양손이 보이게 서세요");
 
         let step = 3;
         countdownNumber.textContent = String(step);
@@ -2484,19 +2335,9 @@
         const cw = window.innerWidth;
         const ch = window.innerHeight;
 
-        if (config.tracker === "pointer") {
-          if (pointerPos) {
-            trackedPoints.push({ x: pointerPos.x, y: pointerPos.y, label: "터치", color: "#38bdf8" });
-            dodgeBody = { x: pointerPos.x, y: pointerPos.y, r: Math.max(24, Math.min(38, Math.min(cw, ch) * 0.045)) };
-          } else {
-            dodgeBody = { x: cw / 2, y: ch * 0.62, r: 30 };
-          }
-          return;
-        }
-
         if (!cameraReady || video.readyState < 2) return;
 
-        if (config.tracker === "ai" && poseLandmarker) {
+        if (poseLandmarker) {
           if (video.currentTime !== lastVideoTime) {
             lastVideoTime = video.currentTime;
             try {
@@ -2575,7 +2416,7 @@
           ctx.fillStyle = "rgba(2, 6, 23, 0.22)";
           ctx.fillRect(0, 0, cw, ch);
         } else {
-          // Clean dark grid backdrop when camera is off / pointer mode
+          // Clean dark grid backdrop when camera is off
           ctx.fillStyle = "#0b1120";
           ctx.fillRect(0, 0, cw, ch);
           ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
@@ -2589,12 +2430,9 @@
 
         // 2) Run tracking
         runPoseDetection(nowTs);
-        if (config.tracker === "motion" && cameraReady) {
-          updateMotionBuffer(cw, ch);
-        }
 
         // 3) Draw optional skeleton
-        if (config.tracker === "ai" && config.showSkeleton && rawPoseLandmarks) {
+        if (config.showSkeleton && rawPoseLandmarks) {
           ctx.save();
           ctx.strokeStyle = "rgba(226, 232, 240, 0.42)";
           ctx.lineWidth = 3;
@@ -2661,21 +2499,11 @@
 
               let hit = false;
 
-              if (config.tracker === "ai" || config.tracker === "pointer") {
-                const hitPadding = config.tracker === "ai" ? 22 : 6;
-                for (const pt of trackedPoints) {
-                  if (Math.hypot(pt.x - t.x, pt.y - t.y) <= t.r + hitPadding) {
-                    hit = true;
-                    break;
-                  }
-                }
-              } else if (config.tracker === "motion") {
-                const energy = getMotionEnergyInCircle(t.x, t.y, t.r, cw, ch);
-                if (energy > 0.18) {
-                  t.motionAccum += dt;
-                  if (t.motionAccum >= 0.05) hit = true;
-                } else {
-                  t.motionAccum = Math.max(0, t.motionAccum - dt * 2);
+              const hitPadding = 22;
+              for (const pt of trackedPoints) {
+                if (Math.hypot(pt.x - t.x, pt.y - t.y) <= t.r + hitPadding) {
+                  hit = true;
+                  break;
                 }
               }
 
@@ -2751,7 +2579,7 @@
         }
 
         // 6) Draw tracked hand/foot cursors
-        for (const pt of (config.mode === "dodge" && config.tracker === "pointer" ? [] : trackedPoints)) {
+        for (const pt of trackedPoints) {
           ctx.save();
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 26, 0, Math.PI * 2);
@@ -2819,34 +2647,6 @@
 
         requestAnimationFrame(tick);
       }
-
-      // ============================================================
-      // 9. Pointer / Touch Input (for test mode)
-      // ============================================================
-      function handlePointer(e) {
-        if (config.tracker !== "pointer") return;
-        const rect = canvas.getBoundingClientRect();
-        pointerPos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-
-        // Instant hit check on click/tap (target modes only)
-        if (gameState === "playing" && config.mode !== "dodge") {
-          for (let i = targets.length - 1; i >= 0; i--) {
-            const t = targets[i];
-            if (Math.hypot(pointerPos.x - t.x, pointerPos.y - t.y) <= t.r + 10) {
-              targets.splice(i, 1);
-              handleTargetHit(t);
-              break;
-            }
-          }
-        }
-      }
-      canvas.addEventListener("pointerdown", handlePointer);
-      canvas.addEventListener("pointermove", (e) => {
-        if (config.tracker === "pointer") {
-          const rect = canvas.getBoundingClientRect();
-          pointerPos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-        }
-      });
 
       // ============================================================
       // 10. Menu & Button Bindings
@@ -2936,16 +2736,11 @@
         document.querySelectorAll("#difficultyOptions .opt-btn").forEach(b => {
           b.classList.toggle("active", b.dataset.diff === config.difficulty);
         });
-        document.querySelectorAll("#trackerOptions .opt-btn").forEach(b => {
-          b.classList.toggle("active", b.dataset.tracker === config.tracker);
-        });
-
-        // Adapt difficulty & tracker descriptions per game
+        // Adapt difficulty descriptions per game
         document.getElementById("difficultyLabel").textContent = isDodge ? "난이도 (회피 속도)" : "난이도";
         document.getElementById("diffDescEasy").textContent = isDodge ? "경고 여유 · 블록 1개" : "큰 타깃 · 여유롭게";
         document.getElementById("diffDescNormal").textContent = isDodge ? "균형 잡힌 회피 속도" : "균형 잡힌 속도";
         document.getElementById("diffDescHard").textContent = isDodge ? "빠른 경고 · 블록 2개" : "빠르고 동시 출현";
-        document.getElementById("trackerDescAi").textContent = isDodge ? "상체 위치 정확 추적" : "손·발 정확 추적";
 
         // Toggle chips visibility per game
         toggleBodyMode.classList.toggle("hidden", isDodge);
@@ -2958,11 +2753,7 @@
 
         // Start button label
         const btnStart = document.getElementById("btnStart");
-        if (config.tracker === "pointer") {
-          btnStart.textContent = isDodge ? "닷지 터치 연습 시작" : "타깃 터치 연습 시작";
-        } else {
-          btnStart.textContent = isDodge ? "카메라 켜고 닷지 시작" : "카메라 켜고 타깃 터치 시작";
-        }
+        btnStart.textContent = isDodge ? "카메라 켜고 닷지 시작" : "카메라 켜고 타깃 터치 시작";
       }
 
       document.getElementById("btnSelectTarget").addEventListener("click", () => {
@@ -2993,11 +2784,6 @@
 
       bindOptionGroup("difficultyOptions", "diff", (val) => {
         config.difficulty = val;
-      });
-
-      bindOptionGroup("trackerOptions", "tracker", (val) => {
-        config.tracker = val;
-        syncOptionButtons();
       });
 
       toggleBodyMode.addEventListener("click", () => {
