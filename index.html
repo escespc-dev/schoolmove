@@ -1238,7 +1238,7 @@
           return false;
         }
 
-        stopCamera();
+        stopCamera(false);
         setStatus("카메라 연결 중...", "loading");
 
         try {
@@ -1253,7 +1253,7 @@
           video.srcObject = stream;
           await video.play();
           cameraReady = true;
-          setStatus("카메라 연결됨 (AI 준비 중)", "ready");
+          setStatus(poseLandmarker ? "AI 신체 인식 실행 중" : "카메라 연결됨 (AI 준비 중)", "ready");
           return true;
         } catch (err) {
           console.error(err);
@@ -1268,13 +1268,21 @@
         }
       }
 
-      function stopCamera() {
+      function stopCamera(resetStatus = true) {
         if (stream) {
           stream.getTracks().forEach(t => t.stop());
           stream = null;
         }
         cameraReady = false;
+        video.pause();
         video.srcObject = null;
+        lastVideoTime = -1;
+        trackedPoints = [];
+        rawPoseLandmarks = null;
+        dodgeBody = null;
+        if (resetStatus) {
+          setStatus("대기 중", "idle");
+        }
       }
 
       async function loadPoseAI() {
@@ -2156,36 +2164,76 @@
         updateHud();
       }
 
-      async function beginFlow() {
+      let isStartingFlow = false;
+
+      async function beginFlow(fromResult = false) {
+        if (isStartingFlow) return;
+        isStartingFlow = true;
         ensureAudio();
         clearError();
+
         const btnStart = document.getElementById("btnStart");
+        const btnPlayAgain = document.getElementById("btnPlayAgain");
+        const btnBackSetup = document.getElementById("btnBackSetup");
+        const btnBackHomeFromResult = document.getElementById("btnBackHomeFromResult");
+
         btnStart.disabled = true;
-        btnStart.textContent = "준비 중...";
+        btnPlayAgain.disabled = true;
+        btnBackSetup.disabled = true;
+        btnBackHomeFromResult.disabled = true;
+
+        if (fromResult) {
+          btnPlayAgain.textContent = "카메라 켜는 중...";
+        } else {
+          btnStart.textContent = "카메라 켜는 중...";
+        }
+
+        const fallbackToSetupWithError = () => {
+          if (fromResult) {
+            const savedErr = errorBanner.textContent;
+            gameState = "menu";
+            resultOverlay.classList.add("hidden");
+            hud.classList.add("hidden");
+            menuOverlay.classList.remove("hidden");
+            openGameSetup(config.gameType);
+            if (savedErr) showError(savedErr);
+          }
+        };
 
         try {
           const camOk = await startCamera();
           if (!camOk) {
-            btnStart.disabled = false;
-            syncOptionButtons();
+            fallbackToSetupWithError();
             return;
           }
 
           if (!poseLandmarker) {
-            btnStart.textContent = "AI 인식 모델 불러오는 중...";
+            if (fromResult) {
+              btnPlayAgain.textContent = "AI 인식 모델 불러오는 중...";
+            } else {
+              btnStart.textContent = "AI 인식 모델 불러오는 중...";
+            }
             const aiOk = await loadPoseAI();
             if (!aiOk) {
+              stopCamera(false);
+              fallbackToSetupWithError();
               return;
             }
           }
 
+          setStatus("AI 신체 인식 실행 중", "ready");
           menuOverlay.classList.add("hidden");
           resultOverlay.classList.add("hidden");
           hud.classList.remove("hidden");
           resetSession();
           startCountdown();
         } finally {
+          isStartingFlow = false;
           btnStart.disabled = false;
+          btnPlayAgain.disabled = false;
+          btnPlayAgain.textContent = "바로 다시 하기";
+          btnBackSetup.disabled = false;
+          btnBackHomeFromResult.disabled = false;
           syncOptionButtons();
         }
       }
@@ -2235,6 +2283,8 @@
         targets = [];
         obstacles = [];
         bonusStars = [];
+        screenFlash.alpha = 0;
+        stopCamera();
         sfxFinish();
 
         const avgRt = reactionTimes.length > 0
@@ -2841,13 +2891,15 @@
       document.getElementById("btnFullscreen").addEventListener("click", toggleFullscreen);
       document.getElementById("btnHomeFullscreen").addEventListener("click", toggleFullscreen);
 
-      document.getElementById("btnStart").addEventListener("click", beginFlow);
+      document.getElementById("btnStart").addEventListener("click", () => beginFlow(false));
 
       document.getElementById("btnStop").addEventListener("click", () => {
         gameState = "menu";
         targets = [];
         obstacles = [];
         bonusStars = [];
+        screenFlash.alpha = 0;
+        stopCamera();
         countdownOverlay.classList.add("hidden");
         hud.classList.add("hidden");
         menuOverlay.classList.remove("hidden");
@@ -2855,15 +2907,11 @@
         openGameSetup(config.gameType);
       });
 
-      document.getElementById("btnPlayAgain").addEventListener("click", () => {
-        resultOverlay.classList.add("hidden");
-        hud.classList.remove("hidden");
-        resetSession();
-        startCountdown();
-      });
+      document.getElementById("btnPlayAgain").addEventListener("click", () => beginFlow(true));
 
       document.getElementById("btnBackSetup").addEventListener("click", () => {
         gameState = "menu";
+        stopCamera();
         resultOverlay.classList.add("hidden");
         hud.classList.add("hidden");
         menuOverlay.classList.remove("hidden");
@@ -2872,11 +2920,14 @@
 
       document.getElementById("btnBackHomeFromResult").addEventListener("click", () => {
         gameState = "menu";
+        stopCamera();
         resultOverlay.classList.add("hidden");
         hud.classList.add("hidden");
         menuOverlay.classList.remove("hidden");
         showHomeMenu();
       });
+
+      window.addEventListener("pagehide", () => stopCamera(false));
 
       // Start on game-selection home screen & run render loop immediately
       syncOptionButtons();
