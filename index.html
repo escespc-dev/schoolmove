@@ -792,7 +792,7 @@
               </div>
               <div class="choice-title">타깃 터치</div>
               <div class="choice-desc">
-                화면에 나타나는 타깃을 양손 또는 전신으로 빠르게 터치해 점수와 반응속도를 겨루는 게임입니다.
+                파란(오른손)·초록(왼손) 타깃을 알맞은 손으로 빠르게 터치해 점수와 반응속도를 겨루는 게임입니다.
               </div>
               <div class="choice-features">
                 <span class="choice-pill">클래식</span>
@@ -853,7 +853,7 @@
             <h1 id="setupTitle">타깃 터치</h1>
           </div>
           <p class="subtitle" id="menuSubtitle">
-            화면에 나타나는 타깃을 몸을 움직여 손으로 빠르게 터치하세요. 카메라 영상은 기기 안에서만 처리되며 외부로 전송되지 않습니다.
+            파란 타깃은 오른손, 초록 타깃은 왼손으로 빠르게 터치하세요. 카메라 영상은 기기 안에서만 처리되며 외부로 전송되지 않습니다.
           </p>
 
           <!-- Target Touch Only: Sub-Mode -->
@@ -1097,6 +1097,8 @@
       let floatingTexts = [];
       let screenFlash = { alpha: 0, color: "#38bdf8" };
       let lastTargetPos = null;
+      let lastSpawnHand = null;
+      let sameHandStreak = 0;
 
       let score = 0;
       let combo = 0;
@@ -1164,6 +1166,10 @@
 
       function sfxBomb() {
         playTone(190, 0.26, "sawtooth", 0.24, 70);
+      }
+
+      function sfxWrongHand() {
+        playTone(230, 0.09, "triangle", 0.14, 175);
       }
 
       function sfxCountdown(finalGo = false) {
@@ -1449,9 +1455,26 @@
         // Speed20 mode keeps targets alive until hit (very generous TTL)
         const ttl = config.mode === "speed20" ? 999 : (isBomb ? preset.ttl * 0.85 : preset.ttl);
 
+        let requiredHand = null;
+        if (!isBomb) {
+          if (sameHandStreak >= 3 && lastSpawnHand) {
+            requiredHand = lastSpawnHand === "R" ? "L" : "R";
+          } else if (sameHandStreak >= 2 && lastSpawnHand && Math.random() < 0.8) {
+            requiredHand = lastSpawnHand === "R" ? "L" : "R";
+          } else {
+            requiredHand = Math.random() < 0.5 ? "R" : "L";
+          }
+          if (requiredHand === lastSpawnHand) {
+            sameHandStreak += 1;
+          } else {
+            lastSpawnHand = requiredHand;
+            sameHandStreak = 1;
+          }
+        }
+
         const palette = isBomb
           ? { fill: "#f43f5e", ring: "#fda4af", glow: "rgba(244,63,94,0.55)" }
-          : (Math.random() < 0.5
+          : (requiredHand === "R"
               ? { fill: "#38bdf8", ring: "#bae6fd", glow: "rgba(56,189,248,0.55)" }
               : { fill: "#84cc16", ring: "#d9f99d", glow: "rgba(132,204,22,0.55)" });
 
@@ -1461,6 +1484,9 @@
           y: bestY,
           r: radius,
           isBomb,
+          requiredHand,
+          wrongHintCooldown: 0,
+          shakeTimer: 0,
           ttl,
           maxTtl: ttl,
           age: 0,
@@ -2146,6 +2172,8 @@
         particles = [];
         floatingTexts = [];
         lastTargetPos = null;
+        lastSpawnHand = null;
+        sameHandStreak = 0;
         dodgeInvuln = 0;
         dodgeWaveCooldown = 0.25;
         dodgeWaveCount = 0;
@@ -2245,8 +2273,8 @@
         countdownHint.textContent = config.mode === "dodge"
           ? "카메라에서 2m 떨어져 상체가 잘 보이게 서세요! 숙이거나 좌우로 장애물을 피하세요!"
           : (config.bodyMode === "full"
-              ? "카메라에서 2m 떨어져 전신이 보이게 서세요"
-              : "카메라에서 한 걸음 떨어져 양손이 보이게 서세요");
+              ? "파랑은 오른손·오른발, 초록은 왼손·왼발! 카메라에서 2m 떨어져 전신이 보이게 서세요"
+              : "파랑은 오른손, 초록은 왼손! 카메라에서 한 걸음 떨어져 양손이 보이게 서세요");
 
         let step = 3;
         countdownNumber.textContent = String(step);
@@ -2401,21 +2429,22 @@
           }
 
           if (rawPoseLandmarks) {
+            // MediaPipe anatomical landmarks: 15/19/17 = Left hand, 16/20/18 = Right hand
             const leftHand = computeHandPoint(rawPoseLandmarks, 15, 19, 17);
             const rightHand = computeHandPoint(rawPoseLandmarks, 16, 20, 18);
-            if (leftHand) trackedPoints.push({ x: leftHand.x, y: leftHand.y, label: "L", color: "#38bdf8" });
-            if (rightHand) trackedPoints.push({ x: rightHand.x, y: rightHand.y, label: "R", color: "#a3e635" });
+            if (rightHand) trackedPoints.push({ x: rightHand.x, y: rightHand.y, side: "R", label: "오른", color: "#38bdf8" });
+            if (leftHand) trackedPoints.push({ x: leftHand.x, y: leftHand.y, side: "L", label: "왼", color: "#a3e635" });
 
             if (config.bodyMode === "full") {
               const lFoot = rawPoseLandmarks[31] || rawPoseLandmarks[27];
               const rFoot = rawPoseLandmarks[32] || rawPoseLandmarks[28];
-              if (lFoot && (lFoot.visibility === undefined || lFoot.visibility > 0.4)) {
-                const p = landmarkToCanvas(lFoot);
-                trackedPoints.push({ x: p.x, y: p.y, label: "발", color: "#facc15" });
-              }
               if (rFoot && (rFoot.visibility === undefined || rFoot.visibility > 0.4)) {
                 const p = landmarkToCanvas(rFoot);
-                trackedPoints.push({ x: p.x, y: p.y, label: "발", color: "#facc15" });
+                trackedPoints.push({ x: p.x, y: p.y, side: "R", label: "오른발", color: "#38bdf8" });
+              }
+              if (lFoot && (lFoot.visibility === undefined || lFoot.visibility > 0.4)) {
+                const p = landmarkToCanvas(lFoot);
+                trackedPoints.push({ x: p.x, y: p.y, side: "L", label: "왼발", color: "#a3e635" });
               }
             }
 
@@ -2532,6 +2561,8 @@
               const t = targets[i];
               t.age += dt;
               t.ttl -= dt;
+              if (t.wrongHintCooldown > 0) t.wrongHintCooldown -= dt;
+              if (t.shakeTimer > 0) t.shakeTimer -= dt;
 
               // Expire
               if (t.ttl <= 0) {
@@ -2548,18 +2579,31 @@
               if (t.age < 0.14) continue;
 
               let hit = false;
+              let wrongTouch = false;
 
               const hitPadding = 22;
               for (const pt of trackedPoints) {
                 if (Math.hypot(pt.x - t.x, pt.y - t.y) <= t.r + hitPadding) {
-                  hit = true;
-                  break;
+                  if (t.isBomb || !t.requiredHand || pt.side === t.requiredHand) {
+                    hit = true;
+                    break;
+                  } else {
+                    wrongTouch = true;
+                  }
                 }
               }
 
               if (hit) {
                 targets.splice(i, 1);
                 handleTargetHit(t);
+              } else if (wrongTouch && t.wrongHintCooldown <= 0) {
+                t.wrongHintCooldown = 0.6;
+                t.shakeTimer = 0.24;
+                sfxWrongHand();
+                const hintText = t.requiredHand === "R"
+                  ? (config.bodyMode === "full" ? "오른쪽!" : "오른손!")
+                  : (config.bodyMode === "full" ? "왼쪽!" : "왼손!");
+                addFloatText(t.x, t.y - t.r - 8, hintText, t.palette.ring);
               }
             }
           }
@@ -2571,50 +2615,60 @@
           const r = t.r * (0.4 + 0.6 * popScale);
           const ratio = config.mode === "speed20" ? 1 : Math.max(0, t.ttl / t.maxTtl);
 
+          const shakeX = t.shakeTimer > 0 ? Math.sin(t.shakeTimer * 68) * 6 : 0;
+          const tx = t.x + shakeX;
+          const ty = t.y;
+
           ctx.save();
           // Outer glow
           ctx.beginPath();
-          ctx.arc(t.x, t.y, r + 6, 0, Math.PI * 2);
+          ctx.arc(tx, ty, r + 6, 0, Math.PI * 2);
           ctx.fillStyle = t.palette.glow;
           ctx.fill();
 
           // Main disc
           ctx.beginPath();
-          ctx.arc(t.x, t.y, r, 0, Math.PI * 2);
+          ctx.arc(tx, ty, r, 0, Math.PI * 2);
           ctx.fillStyle = t.palette.fill;
           ctx.fill();
           ctx.lineWidth = 4;
           ctx.strokeStyle = "#ffffff";
           ctx.stroke();
 
-          // Inner ring / icon
+          // Inner ring / icon / hand label
           if (t.isBomb) {
             ctx.strokeStyle = "#ffffff";
             ctx.lineWidth = 6;
             ctx.lineCap = "round";
             const d = r * 0.36;
             ctx.beginPath();
-            ctx.moveTo(t.x - d, t.y - d);
-            ctx.lineTo(t.x + d, t.y + d);
-            ctx.moveTo(t.x + d, t.y - d);
-            ctx.lineTo(t.x - d, t.y + d);
+            ctx.moveTo(tx - d, ty - d);
+            ctx.lineTo(tx + d, ty + d);
+            ctx.moveTo(tx + d, ty - d);
+            ctx.lineTo(tx - d, ty + d);
             ctx.stroke();
           } else {
             ctx.beginPath();
-            ctx.arc(t.x, t.y, r * 0.45, 0, Math.PI * 2);
-            ctx.fillStyle = "rgba(255,255,255,0.28)";
+            ctx.arc(tx, ty, r * 0.64, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(255,255,255,0.20)";
             ctx.fill();
 
-            ctx.beginPath();
-            ctx.arc(t.x, t.y, r * 0.16, 0, Math.PI * 2);
+            const handLabel = t.requiredHand === "R" ? "오른" : "왼";
+            const fontSize = Math.max(16, Math.round(r * (t.requiredHand === "R" ? 0.56 : 0.68)));
+            ctx.font = `900 ${fontSize}px Pretendard, sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.strokeStyle = "rgba(15, 23, 42, 0.55)";
+            ctx.lineWidth = 4;
+            ctx.strokeText(handLabel, tx, ty + 1);
             ctx.fillStyle = "#ffffff";
-            ctx.fill();
+            ctx.fillText(handLabel, tx, ty + 1);
           }
 
           // Countdown arc ring
           if (config.mode !== "speed20") {
             ctx.beginPath();
-            ctx.arc(t.x, t.y, r + 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+            ctx.arc(tx, ty, r + 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
             ctx.strokeStyle = t.palette.ring;
             ctx.lineWidth = 5;
             ctx.lineCap = "round";
@@ -2643,6 +2697,17 @@
           ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
           ctx.fillStyle = "#ffffff";
           ctx.fill();
+
+          if (config.mode !== "dodge" && pt.label) {
+            ctx.font = "800 14px Pretendard, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "top";
+            ctx.strokeStyle = "rgba(15, 23, 42, 0.85)";
+            ctx.lineWidth = 4;
+            ctx.strokeText(pt.label, pt.x, pt.y + 30);
+            ctx.fillStyle = pt.color;
+            ctx.fillText(pt.label, pt.x, pt.y + 30);
+          }
           ctx.restore();
         }
 
@@ -2766,7 +2831,7 @@
 
         menuSubtitle.textContent = isDodge
           ? "다가오는 레이저와 낙하 블록을 몸을 숙이거나 좌우로 이동해 피해 보세요. 장애물 구성과 난이도를 원하는 대로 정할 수 있습니다."
-          : "화면에 나타나는 타깃을 몸을 움직여 빠르게 터치하세요. 세부 모드와 사용 부위를 원하는 대로 선택할 수 있습니다.";
+          : "파란 타깃은 오른손, 초록 타깃은 왼손으로 빠르게 터치하세요! 세부 모드와 사용 부위를 원하는 대로 선택할 수 있습니다.";
 
         // Show/hide per-game sections
         document.getElementById("targetModeSection").style.display = isDodge ? "none" : "block";
@@ -2799,7 +2864,7 @@
         // Tip box per game
         setupTipBox.innerHTML = isDodge
           ? "<strong>닷지 플레이 팁:</strong> 카메라에서 <strong>2m</strong> 정도 뒤로 물러서면 상체 중심이 안정적으로 잡혀 숙이기와 좌우 이동이 정확하게 인식됩니다."
-          : "<strong>타깃 터치 팁:</strong> 기기를 허리~가슴 높이에 세우고 <strong>1.5~2m</strong> 뒤로 물러서면 양손이 화면 구석구석까지 편하게 닿습니다.";
+          : "<strong>타깃 터치 규칙:</strong> <span style='color:#38bdf8;font-weight:700;'>파랑 = 오른손</span>, <span style='color:#a3e635;font-weight:700;'>초록 = 왼손</span> 전용입니다. 기기를 허리~가슴 높이에 세우고 <strong>1.5~2m</strong> 뒤로 물러서면 양손이 화면 구석구석까지 편하게 닿습니다.";
 
         // Start button label
         const btnStart = document.getElementById("btnStart");
