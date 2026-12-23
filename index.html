@@ -2077,18 +2077,10 @@
           }
 
           if (gameState === "playing") {
-            let collected = false;
-            if (dodgeBody && Math.hypot(dodgeBody.x - s.x, dodgeBody.y - s.y) <= dodgeBody.r + s.r + 12) {
-              collected = true;
-            }
-            if (!collected) {
-              for (const pt of trackedPoints) {
-                if (Math.hypot(pt.x - s.x, pt.y - s.y) <= s.r + 24) {
-                  collected = true;
-                  break;
-                }
-              }
-            }
+            // Upper-body (dodgeBody) collision only; hands/feet do not collect stars
+            const collected = Boolean(
+              dodgeBody && Math.hypot(dodgeBody.x - s.x, dodgeBody.y - s.y) <= dodgeBody.r + s.r + 12
+            );
             if (collected) {
               score += 20;
               sfxStar();
@@ -2429,22 +2421,24 @@
           }
 
           if (rawPoseLandmarks) {
-            // MediaPipe anatomical landmarks: 15/19/17 = Left hand, 16/20/18 = Right hand
-            const leftHand = computeHandPoint(rawPoseLandmarks, 15, 19, 17);
-            const rightHand = computeHandPoint(rawPoseLandmarks, 16, 20, 18);
-            if (rightHand) trackedPoints.push({ x: rightHand.x, y: rightHand.y, side: "R", label: "오른", color: "#38bdf8" });
-            if (leftHand) trackedPoints.push({ x: leftHand.x, y: leftHand.y, side: "L", label: "왼", color: "#a3e635" });
+            if (config.mode !== "dodge") {
+              // MediaPipe anatomical landmarks: 15/19/17 = Left hand, 16/20/18 = Right hand
+              const leftHand = computeHandPoint(rawPoseLandmarks, 15, 19, 17);
+              const rightHand = computeHandPoint(rawPoseLandmarks, 16, 20, 18);
+              if (rightHand) trackedPoints.push({ x: rightHand.x, y: rightHand.y, side: "R", label: "오른", color: "#38bdf8" });
+              if (leftHand) trackedPoints.push({ x: leftHand.x, y: leftHand.y, side: "L", label: "왼", color: "#a3e635" });
 
-            if (config.bodyMode === "full") {
-              const lFoot = rawPoseLandmarks[31] || rawPoseLandmarks[27];
-              const rFoot = rawPoseLandmarks[32] || rawPoseLandmarks[28];
-              if (rFoot && (rFoot.visibility === undefined || rFoot.visibility > 0.4)) {
-                const p = landmarkToCanvas(rFoot);
-                trackedPoints.push({ x: p.x, y: p.y, side: "R", label: "오른발", color: "#38bdf8" });
-              }
-              if (lFoot && (lFoot.visibility === undefined || lFoot.visibility > 0.4)) {
-                const p = landmarkToCanvas(lFoot);
-                trackedPoints.push({ x: p.x, y: p.y, side: "L", label: "왼발", color: "#a3e635" });
+              if (config.bodyMode === "full") {
+                const lFoot = rawPoseLandmarks[31] || rawPoseLandmarks[27];
+                const rFoot = rawPoseLandmarks[32] || rawPoseLandmarks[28];
+                if (rFoot && (rFoot.visibility === undefined || rFoot.visibility > 0.4)) {
+                  const p = landmarkToCanvas(rFoot);
+                  trackedPoints.push({ x: p.x, y: p.y, side: "R", label: "오른발", color: "#38bdf8" });
+                }
+                if (lFoot && (lFoot.visibility === undefined || lFoot.visibility > 0.4)) {
+                  const p = landmarkToCanvas(lFoot);
+                  trackedPoints.push({ x: p.x, y: p.y, side: "L", label: "왼발", color: "#a3e635" });
+                }
               }
             }
 
@@ -2682,33 +2676,35 @@
           updateAndDrawDodge(dt, cw, ch, nowTs);
         }
 
-        // 6) Draw tracked hand/foot cursors
-        for (const pt of trackedPoints) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 26, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(255, 255, 255, 0.2)";
-          ctx.fill();
-          ctx.lineWidth = 4;
-          ctx.strokeStyle = pt.color;
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
-          ctx.fillStyle = "#ffffff";
-          ctx.fill();
-
-          if (config.mode !== "dodge" && pt.label) {
-            ctx.font = "800 14px Pretendard, sans-serif";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "top";
-            ctx.strokeStyle = "rgba(15, 23, 42, 0.85)";
+        // 6) Draw tracked hand/foot cursors (Target Touch mode only; hidden in Dodge mode)
+        if (config.mode !== "dodge") {
+          for (const pt of trackedPoints) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 26, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(255, 255, 255, 0.2)";
+            ctx.fill();
             ctx.lineWidth = 4;
-            ctx.strokeText(pt.label, pt.x, pt.y + 30);
-            ctx.fillStyle = pt.color;
-            ctx.fillText(pt.label, pt.x, pt.y + 30);
+            ctx.strokeStyle = pt.color;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+
+            if (pt.label) {
+              ctx.font = "800 14px Pretendard, sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "top";
+              ctx.strokeStyle = "rgba(15, 23, 42, 0.85)";
+              ctx.lineWidth = 4;
+              ctx.strokeText(pt.label, pt.x, pt.y + 30);
+              ctx.fillStyle = pt.color;
+              ctx.fillText(pt.label, pt.x, pt.y + 30);
+            }
+            ctx.restore();
           }
-          ctx.restore();
         }
 
         // 7) Update & draw particles
@@ -2863,7 +2859,7 @@
 
         // Tip box per game
         setupTipBox.innerHTML = isDodge
-          ? "<strong>닷지 플레이 팁:</strong> 카메라에서 <strong>2m</strong> 정도 뒤로 물러서면 상체 중심이 안정적으로 잡혀 숙이기와 좌우 이동이 정확하게 인식됩니다."
+          ? "<strong>닷지 플레이 팁:</strong> 카메라에서 <strong>2m</strong> 정도 뒤로 물러서면 상체 중심(내 위치)이 안정적으로 잡힙니다. 장애물 피하기와 보너스 별 획득 모두 <strong>상체 판정만</strong> 적용됩니다."
           : "<strong>타깃 터치 규칙:</strong> <span style='color:#38bdf8;font-weight:700;'>파랑 = 오른손</span>, <span style='color:#a3e635;font-weight:700;'>초록 = 왼손</span> 전용입니다. 기기를 허리~가슴 높이에 세우고 <strong>1.5~2m</strong> 뒤로 물러서면 양손이 화면 구석구석까지 편하게 닿습니다.";
 
         // Start button label
